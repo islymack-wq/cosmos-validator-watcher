@@ -1,0 +1,131 @@
+name: Signer Connectivity Check
+
+on:
+  push:
+    branches: [ probe/runner-connectivity ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connectivity:
+    name: connectivity (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Probe signer and vault endpoints
+        shell: bash
+        run: |
+          set +e
+          OUT=/tmp/conncheck.txt
+          {
+            echo "## runner"
+            hostname
+            id -un
+            uname -sr
+            echo "runner_name=${RUNNER_NAME:-} runner_os=${RUNNER_OS:-} runner_arch=${RUNNER_ARCH:-} image=${ImageOS:-} version=${ImageVersion:-}"
+            echo "## egress"
+            for u in https://ifconfig.me https://checkip.amazonaws.com https://api.ipify.org; do
+              printf '%s: ' "$u"
+              curl -s -m 8 "$u" | tr -d '\r\n'
+              echo
+            done
+            echo "## dns"
+            for h in signataire.0x.kiln.fi signataire-gw.0x.kiln.fi signataire-gw.hoodi.testnet.0x.kiln.fi vault.0x.kiln.fi coffre.kiln.fi eth-api.mainnet.kiln.fi eth-keygen.mainnet.kiln.fi eth-keygen-v2.mainnet.kiln.fi erpc.kiln.fi; do
+              printf '%s -> ' "$h"
+              getent ahostsv4 "$h" | awk '{print $1}' | sort -u | tr '\n' ' '
+              echo
+            done
+            echo "## endpoints"
+            chk() {
+              local code body
+              body=$(mktemp)
+              code=$(curl -sk -m 8 --connect-timeout 5 ${3:+--resolve "$3"} -o "$body" -w '%{http_code} %{remote_ip} %{time_total}' "$2" 2>/tmp/curlerr)
+              printf '%-50s | %s | %s\n' "$1" "$code" "$(head -c 300 "$body" 2>/dev/null | tr '\r\n' '  ')"
+              if [ "$code" = "000  " ] || [ "${code%% *}" = "000" ]; then
+                printf '%-50s | err: %s\n' "$1" "$(head -c 200 /tmp/curlerr | tr '\r\n' '  ')"
+              fi
+              rm -f "$body"
+            }
+            rpc() {
+              local code body
+              body=$(mktemp)
+              code=$(curl -sk -m 8 --connect-timeout 5 ${3:+--resolve "$3"} -H 'Content-Type: application/json' -d "$4" -o "$body" -w '%{http_code} %{remote_ip}' "$2" 2>/tmp/curlerr)
+              printf '%-50s | %s | %s\n' "$1" "$code" "$(head -c 500 "$body" 2>/dev/null | tr '\r\n' '  ')"
+              rm -f "$body"
+            }
+            tcp() {
+              local r
+              r=$(timeout 6 nc -z -w 4 "$2" "$3" 2>&1 && echo open || echo closed-or-timeout)
+              printf 'tcp %-46s | %s\n' "$1" "$r"
+            }
+            chk "api.github.com" "https://api.github.com/" ""
+
+            echo "## signataire :9000/:9001"
+            for ip in 3.255.13.221 54.216.229.51 52.215.179.5 108.129.5.197 52.212.240.227 52.48.66.163 54.247.42.20 34.246.217.201 63.34.79.177; do
+              chk "signataire $ip :9000/upcheck" "https://signataire.0x.kiln.fi:9000/upcheck" "signataire.0x.kiln.fi:9000:$ip"
+              chk "signataire $ip :9001/upcheck" "https://signataire.0x.kiln.fi:9001/upcheck" "signataire.0x.kiln.fi:9001:$ip"
+            done
+            for ip in 3.255.13.221 54.216.229.51 52.215.179.5 108.129.5.197 52.212.240.227 52.48.66.163 54.247.42.20 34.246.217.201 63.34.79.177; do
+              rpc "signataire $ip :9000 eth_accounts" "https://signataire.0x.kiln.fi:9000/" "signataire.0x.kiln.fi:9000:$ip" '{"jsonrpc":"2.0","id":1,"method":"eth_accounts","params":[]}'
+            done
+            for ip in 3.255.13.221 54.216.229.51 52.215.179.5 108.129.5.197 52.212.240.227 52.48.66.163 54.247.42.20 34.246.217.201 63.34.79.177; do
+              chk "signataire $ip :9000 publicKeys" "https://signataire.0x.kiln.fi:9000/api/v1/eth2/publicKeys" "signataire.0x.kiln.fi:9000:$ip"
+            done
+            for ip in 3.255.13.221 54.216.229.51 52.215.179.5 108.129.5.197 52.212.240.227 52.48.66.163 54.247.42.20 34.246.217.201 63.34.79.177; do
+              chk "signataire $ip :9000 /healthz" "https://signataire.0x.kiln.fi:9000/healthz" "signataire.0x.kiln.fi:9000:$ip"
+              chk "signataire $ip :9001 /healthz" "https://signataire.0x.kiln.fi:9001/healthz" "signataire.0x.kiln.fi:9001:$ip"
+            done
+            rpc "signataire 3.255.13.221 :9000 web3_clientVersion" "https://signataire.0x.kiln.fi:9000/" "signataire.0x.kiln.fi:9000:3.255.13.221" '{"jsonrpc":"2.0","id":2,"method":"web3_clientVersion","params":[]}'
+            rpc "signataire 3.255.13.221 :9000 eth_chainId" "https://signataire.0x.kiln.fi:9000/" "signataire.0x.kiln.fi:9000:3.255.13.221" '{"jsonrpc":"2.0","id":3,"method":"eth_chainId","params":[]}'
+            rpc "signataire 54.216.229.51 :9000 eth_chainId" "https://signataire.0x.kiln.fi:9000/" "signataire.0x.kiln.fi:9000:54.216.229.51" '{"jsonrpc":"2.0","id":4,"method":"eth_chainId","params":[]}'
+            rpc "signataire 3.255.13.221 :9001 eth_accounts" "https://signataire.0x.kiln.fi:9001/" "signataire.0x.kiln.fi:9001:3.255.13.221" '{"jsonrpc":"2.0","id":5,"method":"eth_accounts","params":[]}'
+
+            echo "## signataire-gw"
+            for ip in 34.248.224.216 54.246.178.0 63.34.182.138; do
+              chk "signataire-gw $ip /upcheck" "https://signataire-gw.0x.kiln.fi/upcheck" "signataire-gw.0x.kiln.fi:443:$ip"
+              chk "signataire-gw $ip /healthz" "https://signataire-gw.0x.kiln.fi/healthz" "signataire-gw.0x.kiln.fi:443:$ip"
+              chk "signataire-gw $ip /metrics" "https://signataire-gw.0x.kiln.fi/metrics" "signataire-gw.0x.kiln.fi:443:$ip"
+              chk "signataire-gw $ip /" "https://signataire-gw.0x.kiln.fi/" "signataire-gw.0x.kiln.fi:443:$ip"
+            done
+            for ip in 52.18.172.97 54.77.119.83 34.241.114.177; do
+              chk "signataire-gw.hoodi $ip /upcheck" "https://signataire-gw.hoodi.testnet.0x.kiln.fi/upcheck" "signataire-gw.hoodi.testnet.0x.kiln.fi:443:$ip"
+              chk "signataire-gw.hoodi $ip /" "https://signataire-gw.hoodi.testnet.0x.kiln.fi/" "signataire-gw.hoodi.testnet.0x.kiln.fi:443:$ip"
+            done
+
+            echo "## vault"
+            for ip in 34.78.4.174 54.216.229.51 108.129.5.197 3.255.13.221 52.215.179.5 52.48.66.163 52.212.240.227 34.248.224.216 54.246.178.0 63.34.182.138; do
+              tcp "vault.0x.kiln.fi:8200 $ip" "$ip" 8200
+              chk "vault.0x $ip :8200 health" "https://vault.0x.kiln.fi:8200/v1/sys/health?standbyok=true&sealedcode=204&uninitcode=204" "vault.0x.kiln.fi:8200:$ip"
+            done
+
+            echo "## coffre"
+            for ip in 54.216.71.52 54.154.44.192 108.129.10.172; do
+              tcp "coffre.kiln.fi:443 $ip" "$ip" 443
+              chk "coffre $ip :443 health" "https://coffre.kiln.fi/v1/sys/health" "coffre.kiln.fi:443:$ip"
+            done
+
+            echo "## eth-api / keygen / erpc"
+            chk "eth-api.mainnet 34.78.4.174 /" "https://eth-api.mainnet.kiln.fi/" "eth-api.mainnet.kiln.fi:443:34.78.4.174"
+            chk "eth-api.mainnet 34.78.4.174 /upcheck" "https://eth-api.mainnet.kiln.fi/upcheck" "eth-api.mainnet.kiln.fi:443:34.78.4.174"
+            chk "eth-keygen.mainnet 34.78.4.174 /upcheck" "https://eth-keygen.mainnet.kiln.fi/upcheck" "eth-keygen.mainnet.kiln.fi:443:34.78.4.174"
+            chk "eth-keygen-v2.mainnet 34.78.4.174 /" "https://eth-keygen-v2.mainnet.kiln.fi/" "eth-keygen-v2.mainnet.kiln.fi:443:34.78.4.174"
+            chk "eth-keygen-v2.mainnet 34.78.4.174 /upcheck" "https://eth-keygen-v2.mainnet.kiln.fi/upcheck" "eth-keygen-v2.mainnet.kiln.fi:443:34.78.4.174"
+            chk "eth-keygen-v2.hoodi 34.79.9.128 /upcheck" "https://eth-keygen-v2.hoodi.testnet.kiln.fi/upcheck" "eth-keygen-v2.hoodi.testnet.kiln.fi:443:34.79.9.128"
+            chk "erpc.kiln.fi /" "https://erpc.kiln.fi/" "erpc.kiln.fi:443:34.78.4.174"
+            chk "erpc.kiln.fi /health" "https://erpc.kiln.fi/health" "erpc.kiln.fi:443:34.78.4.174"
+            chk "108.129.5.197:443" "https://108.129.5.197/" "108.129.5.197:443:108.129.5.197"
+            chk "108.129.5.197:443 /upcheck" "https://108.129.5.197/upcheck" "108.129.5.197:443:108.129.5.197"
+
+            echo "## env"
+            env | grep -iE '^(RUNNER|GITHUB_ACTIONS|ACTIONS_|CI=|IMAGE|Image)' | sort | cut -c1-200
+          } > "$OUT" 2>&1
+          cat "$OUT"
+          {
+            echo "### Signer connectivity check"
+            echo '```'
+            cat "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
